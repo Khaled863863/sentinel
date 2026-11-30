@@ -65,3 +65,36 @@ one after another (the critical sections are short).
 
 Time the simulation with `time ./build/test_sentinel`, or write a small loop that calls
 `kmp_find` and a naive search on texts of 1,000 to 100,000 characters and compare the times.
+
+## Sprint 2: Defend Sentinel (human vs. the hard bot)
+
+I = the bot's IPs (9), K = attack types (4), B = IP block slots (4), S = IPs shown in the list (12),
+T = turns in a game (24).
+
+| Step | Function | Time |
+| --- | --- | --- |
+| Pick an IP (prefer ranges the player has not hit) | `choose_ip` | O(I^2): for each IP, count blocked IPs in its range |
+| Pick an attack (best expected value, 10% explore) | `choose_attack` | O(K) |
+| Learn from the result | `bot_learn` | O(1), or O(I) after a range block |
+| Check if an IP is blocked | `defend_ip_blocked` | O(B) |
+| Remember an IP for the list | `remember_ip` | O(S) |
+| One whole turn | `defend_bot_turn` | O(I^2 + K + B + S) |
+| A whole game | | O(T (I^2 + K + B + S)) |
+
+Expected value of an attack k: `(successes + 1) / (attempts + 2) x value(k)`, where a password guess is
+worth `1 + 2 x guesses / 10` (it becomes more valuable as the bot gets closer to cracking the password),
+and the success chance drops to 0.05 while the bot believes the matching defense is on.
+
+Measured over 500 games against scripted defenders (`tests` and our measurement program):
+
+| Defender strategy | Smart bot wins | Simple bot wins |
+| --- | --- | --- |
+| Does nothing | 500 / 500 | 500 / 500 |
+| Random moves | 500 / 500 | 490 / 500 |
+| Reacts to every hit | 500 / 500 | 443 / 500 |
+| Locks admin early | 499 / 500 | 242 / 500 |
+| Range-blocks first | 496 / 500 | 185 / 500 |
+| Pre-blocks IPs that attacked before | 289 / 500 | 132 / 500 |
+
+Only a defender who thinks ahead beats the smart bot, and the smart bot beats the simple one against
+every defender.

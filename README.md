@@ -7,6 +7,7 @@ Khaled Rabah and Rawad Akil. It boots directly on an Alpine Linux VM.
 | --- | --- |
 | 1 | Accounts with salted password hashing, lockout after 3 wrong passwords, 3 roles (admin, user, guest), an access table redrawn after every action, and an audit log. |
 | 2 | Attack simulation: an adaptive attacker bot against our intrusion detector, with a live scoreboard. You can also play the attacker yourself. |
+| 2 (Sprint 2) | **Defend Sentinel:** a human player defends against the hard attacker bot, turn by turn (Attack simulation, option 4). |
 | 3 (bonus) | A multithreaded server and a client for two VMs, with XOR-encrypted messages and mutexes on shared data. |
 
 ## Build and run
@@ -14,7 +15,7 @@ Khaled Rabah and Rawad Akil. It boots directly on an Alpine Linux VM.
 ```
 make            # builds sentinel, sentinel-server, sentinel-client
 make run        # runs sentinel with its data in ./data
-make test       # 58 unit tests
+make test       # 76 unit tests
 make memcheck   # scripted session under Valgrind (must say 0 errors)
 make clean
 ```
@@ -42,6 +43,7 @@ sh tests/network_test.sh                # automatic test on one machine
 | `src/ui.c` | Colors, banner, drawing the access table |
 | `src/ids.c` | The intrusion detector: sliding windows, KMP signature search, IP and range blocking |
 | `src/attacker.c` | The attacker bot (epsilon-greedy strategy) and normal user traffic |
+| `src/defend.c` | Sprint 2: Defend Sentinel game and the hard bot that reads the player's defenses |
 | `src/simulation.c` | Runs the bot against the detector, scoreboard, "you are the attacker" mode |
 | `src/net.c` | Message framing and the XOR cipher |
 | `src/server.c` | Multithreaded server (one thread per client, mutexes) |

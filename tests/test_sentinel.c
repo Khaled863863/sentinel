@@ -11,6 +11,7 @@
 #include "access.h"
 #include "attacker.h"
 #include "auth.h"
+#include "defend.h"
 #include "hash.h"
 #include "ids.h"
 #include "input.h"
@@ -200,6 +201,144 @@ static void test_simulation(void)
     CHECK(a.detected == b.detected && a.missed == b.missed, "same seed gives the same result");
 }
 
+
+/* ---------------- Sprint 2: Defend Sentinel ---------------- */
+
+static int ip_number(const DefendGame *g, const char *ip)
+{
+    for (int i = 0; i < g->seen_count; i++) {
+        if (strcmp(g->seen_ips[i], ip) == 0) {
+            return i + 1;
+        }
+    }
+    return 0;
+}
+
+/* A defender that reacts to every attack that got through (used to measure the bot). */
+static void greedy_defender(DefendGame *g, const DefEvent *ev, int n)
+{
+    char msg[160];
+    for (int i = 0; i < n; i++) {
+        if (ev[i].kind >= DA_KINDS || ev[i].result != R_THROUGH) {
+            continue;
+        }
+        DefMove m = ev[i].kind == DA_GUESS ? DM_LOCK_ADMIN : ev[i].kind == DA_INJECTION ? DM_FILTER
+                  : ev[i].kind == DA_FLOOD ? DM_RATE_LIMIT : DM_BLOCK_IP;
+        if (defend_apply(g, m, ip_number(g, ev[i].ip), msg, sizeof msg) == 0) {
+            return;
+        }
+        if (defend_apply(g, DM_BLOCK_IP, ip_number(g, ev[i].ip), msg, sizeof msg) == 0) {
+            return;
+        }
+    }
+    defend_apply(g, DM_WATCH, 0, msg, sizeof msg);
+}
+
+/* Plays a full game against the greedy defender. Returns 1 if the bot won. */
+static int defend_match(int smart, int *repeated_guess)
+{
+    static DefendGame g;
+    DefEvent ev[2];
+    char guesses[64][48];
+    int count = 0;
+
+    defend_init(&g, smart);
+    while (!g.over) {
+        int n = defend_bot_turn(&g, ev);
+        for (int i = 0; i < n; i++) {
+            if (ev[i].kind == DA_GUESS && ev[i].result != R_STOPPED_IP && ev[i].result != R_STOPPED_RANGE) {
+                for (int j = 0; j < count; j++) {
+                    if (strcmp(guesses[j], ev[i].detail) == 0) {
+                        *repeated_guess = 1;
+                    }
+                }
+                if (count < 64) {
+                    snprintf(guesses[count++], sizeof guesses[0], "%s", ev[i].detail);
+                }
+            }
+        }
+        if (g.over) {
+            break;
+        }
+        greedy_defender(&g, ev, n);
+        defend_end_turn(&g);
+    }
+    return defend_winner(&g) == 0;
+}
+
+static void test_defend(void)
+{
+    static DefendGame g;
+    DefEvent ev[2];
+    char msg[160];
+
+    printf("Sprint 2: Defend Sentinel\n");
+    srand(99);
+
+    /* Defensive moves and their limits. */
+    defend_init(&g, 1);
+    defend_bot_turn(&g, ev);
+    CHECK(g.seen_count >= 1, "the attacker's IP shows up in the IP list");
+    CHECK(defend_apply(&g, DM_BLOCK_IP, 1, msg, sizeof msg) == 0, "block an IP");
+    CHECK(defend_ip_blocked(&g, g.seen_ips[0], NULL), "blocked IP is blocked");
+    CHECK(defend_apply(&g, DM_BLOCK_IP, 1, msg, sizeof msg) == -1, "same IP cannot be blocked twice");
+    CHECK(defend_apply(&g, DM_BLOCK_IP, 99, msg, sizeof msg) == -1, "invalid IP number rejected");
+    CHECK(defend_apply(&g, DM_LOCK_ADMIN, 0, msg, sizeof msg) == 0, "lock the admin account");
+    CHECK(defend_apply(&g, DM_LOCK_ADMIN, 0, msg, sizeof msg) == -1, "lock cannot be reused during its cooldown");
+    for (int t = 0; t < DEF_LOCK_COOLDOWN; t++) {
+        defend_end_turn(&g);
+    }
+    CHECK(defend_apply(&g, DM_LOCK_ADMIN, 0, msg, sizeof msg) == 0, "lock works again after the cooldown");
+
+    defend_init(&g, 1);
+    defend_bot_turn(&g, ev);
+    CHECK(defend_apply(&g, DM_BLOCK_RANGE, 1, msg, sizeof msg) == 0, "block a range");
+    char other[DEF_IP_LEN + 4];
+    snprintf(other, sizeof other, "%s99", g.range);
+    CHECK(defend_ip_blocked(&g, other, NULL), "range block covers every IP in the range");
+    CHECK(defend_apply(&g, DM_BLOCK_RANGE, 1, msg, sizeof msg) == -1, "only one range at a time");
+
+    /* The bot avoids an IP once it was stopped from it. */
+    defend_init(&g, 1);
+    defend_bot_turn(&g, ev);
+    char first_ip[DEF_IP_LEN];
+    snprintf(first_ip, sizeof first_ip, "%s", ev[0].ip);
+    defend_apply(&g, DM_BLOCK_IP, ip_number(&g, first_ip), msg, sizeof msg);
+    defend_end_turn(&g);
+    int used_blocked_again = 0;
+    for (int t = 0; t < 4 && !g.over; t++) {
+        int n = defend_bot_turn(&g, ev);
+        for (int i = 0; i < n; i++) {
+            if (ev[i].kind < DA_KINDS && strcmp(ev[i].ip, first_ip) == 0 && t > 0) {
+                used_blocked_again = 1;
+            }
+        }
+        defend_end_turn(&g);
+    }
+    CHECK(!used_blocked_again, "bot stops using an IP after it was blocked");
+
+    /* Tie goes to the defender, cracking wins for the bot. */
+    defend_init(&g, 1);
+    g.defender_points = 5;
+    g.attacker_points = 5;
+    CHECK(defend_winner(&g) == 1, "a tie counts as a win for the defender");
+    g.cracked = 1;
+    CHECK(defend_winner(&g) == 0, "cracking the password wins for the bot");
+
+    /* Strength: the smart bot against a defender who reacts to every hit. */
+    int repeated = 0, smart_wins = 0, simple_wins = 0;
+    for (int i = 0; i < 100; i++) {
+        smart_wins += defend_match(1, &repeated);
+    }
+    for (int i = 0; i < 100; i++) {
+        simple_wins += defend_match(0, &repeated);
+    }
+    printf("  smart bot beat the reacting defender %d/100 times, simple bot %d/100\n", smart_wins, simple_wins);
+    CHECK(!repeated, "bot never repeats a password guess");
+    CHECK(smart_wins >= 90, "smart bot beats a defender who only reacts");
+    CHECK(smart_wins > simple_wins, "smart bot is stronger than the simple bot");
+}
+
 int main(void)
 {
     test_hash();
@@ -209,6 +348,7 @@ int main(void)
     test_window_and_kmp();
     test_detector();
     test_simulation();
+    test_defend();
 
     printf("\n%d passed, %d failed\n", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;
