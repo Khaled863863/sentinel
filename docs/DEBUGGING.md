@@ -70,6 +70,27 @@ gdb ./sentinel-server
 (gdb) thread apply all backtrace
 ```
 
+**5. The turn clock thread (Sprint 3)**
+```
+gdb ./build/test_sentinel        (run "make test" first so it exists)
+(gdb) break clock_main
+(gdb) run
+(gdb) info threads               (thread 1 = the test waiting, thread 2 = the new clock thread)
+(gdb) next
+(gdb) next
+(gdb) print c->seconds_left      (1: the test gives the clock 1 second)
+(gdb) break turnclock.c:51       (the line "c->expired = 1;")
+(gdb) continue
+(gdb) print c->seconds_left      (0: the second has passed)
+(gdb) next
+(gdb) print c->expired           (1: the turn is over)
+```
+
+**6. The duel under Helgrind (thread checker)**
+```
+CHECK=helgrind sh tests/duel_test.sh      (both games must say ERROR SUMMARY: 0 errors)
+```
+
 ## Real problems we found while building it
 
 These happened during development and are good material for the "debugging strategy" part

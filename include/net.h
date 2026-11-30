@@ -13,7 +13,7 @@
  */
 
 #define DEFAULT_PORT 5555
-#define MAX_FRAME 1024
+#define MAX_FRAME 4096   /* big enough for one screen of the network duel */
 
 /* The shared key: $SENTINEL_KEY if set, otherwise a built-in default. */
 const char *net_key(void);

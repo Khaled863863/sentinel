@@ -126,7 +126,8 @@ typedef struct {
     int seen_hits[DEF_SEEN];
     int seen_count;
 
-    DefBot bot;
+    DefBot bot;                 /* in a network duel only its IPs and guess counter are used */
+    char opponent[24];          /* Sprint 3: the human attacker's name ("" = a bot game) */
 } DefendGame;
 
 /* Starts a game. smart_bot = 1 for the hard bot. */
@@ -150,6 +151,17 @@ int defend_winner(const DefendGame *g);
 int defend_ip_blocked(const DefendGame *g, const char *ip, DefResult *why);
 
 const char *defend_attack_name(DefAttack a);
+
+/* Sprint 3: a human attacker plays a turn. ip_choice is 1..DEF_IPS (one of the attacker's
+ * IPs) and k is an attack type or DA_WAIT. Same rules and scoring as the bot.
+ * Returns the number of events written to out, or -1 if the move is not valid. */
+int defend_human_attack(DefendGame *g, int ip_choice, DefAttack k, DefEvent out[2]);
+
+/* Drawing helpers, shared with the network duel. */
+void defend_draw_board(const DefendGame *g, const char *message);
+void defend_print_moves(void);
+const char *defend_result_text(DefResult r);
+const char *defend_result_color(DefResult r);
 
 /* The interactive game, started from the attack simulation menu.
  * The player first chooses Easy (simple bot) or Hard (smart bot). */

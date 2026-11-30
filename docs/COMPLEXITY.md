@@ -98,3 +98,22 @@ Measured over 500 games against scripted defenders (`tests` and our measurement 
 
 Only a defender who thinks ahead beats the smart bot, and the smart bot beats the simple one against
 every defender.
+
+## Sprint 3: Network duel (two players on two VMs)
+
+The game rules are the same as Sprint 2, so one turn of the game is still O(K + B + S) for the
+attack and the defense (no bot strategy is needed: the attacker is a person).
+
+| Step | Function | Time |
+| --- | --- | --- |
+| Read a move message | `duel_parse_move` | O(m), m = message length (at most 4096) |
+| Play the attacker's move | `defend_human_attack` | O(B + S) |
+| Build the attacker's screen | `duel_attacker_view` | O(L + I), L = events shown (9), I = IPs (9) |
+| Send or receive one message | `send_frame` / `recv_frame` | O(m) |
+| Wait for a move | `poll` every 200 ms | at most 30 s per turn (the clock) |
+| Clock thread | `clock_main` | one wake-up per second, O(1) each |
+
+Locks: the clock thread and the game thread share `seconds_left` and `expired`. Every read and write
+holds the clock's mutex, so each access is O(1) and the two threads never see half-updated values.
+`turnclock_stop` signals the condition variable, so the clock thread wakes at once instead of finishing
+its second, and then joins it (the same lesson as the server: always join your threads).

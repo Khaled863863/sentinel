@@ -3,6 +3,7 @@
 #   make            build everything (sentinel, sentinel-server, sentinel-client)
 #   make test       build and run the unit tests
 #   make memcheck   run a scripted session of sentinel under Valgrind
+#   make duel-test  play a whole network duel (Sprint 3) between two programs
 #   make run        start sentinel with its data in ./data
 #   make install    copy the programs to /usr/local/bin (used on Alpine)
 #   make clean      remove everything that was built
@@ -18,11 +19,12 @@ BUILD := build
 
 CORE_OBJ := $(BUILD)/input.o $(BUILD)/hash.o $(BUILD)/auth.o $(BUILD)/access.o \
             $(BUILD)/logger.o $(BUILD)/ui.o $(BUILD)/ids.o $(BUILD)/attacker.o \
-            $(BUILD)/simulation.o $(BUILD)/defend.o
+            $(BUILD)/simulation.o $(BUILD)/defend.o \
+            $(BUILD)/turnclock.o $(BUILD)/duel.o $(BUILD)/net.o
 
 PROGRAMS := sentinel sentinel-server sentinel-client
 
-.PHONY: all test memcheck run install clean
+.PHONY: all test memcheck duel-test run install clean
 
 all: $(PROGRAMS)
 
@@ -59,6 +61,10 @@ memcheck: sentinel
 	valgrind --leak-check=full --show-leak-kinds=all --track-origins=yes --error-exitcode=1 \
 	./sentinel < tests/demo_input.txt > $(BUILD)/memcheck-output.txt
 	@echo "Valgrind finished with no errors. Program output: $(BUILD)/memcheck-output.txt"
+
+# Sprint 3: a whole network duel between two sentinel programs (CHECK=helgrind or CHECK=memcheck to add Valgrind)
+duel-test: sentinel
+	sh tests/duel_test.sh
 
 run: sentinel
 	mkdir -p data

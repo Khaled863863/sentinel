@@ -19,6 +19,7 @@
 #include "input.h"
 #include "logger.h"
 #include "defend.h"
+#include "duel.h"
 #include "simulation.h"
 #include "ui.h"
 
@@ -327,11 +328,31 @@ static void simulation_menu(const char *me)
         printf("2. Run quickly and show the results\n");
         printf("3. You are the attacker\n");
         printf("4. Defend Sentinel: you against the attacker bot\n");
+        printf("5. Network duel: host (you defend, on VM 1)\n");
+        printf("6. Network duel: join (you attack, on VM 2)\n");
         printf("0. Back\n");
 
         int choice;
-        if (read_int("Choose: ", 0, 4, &choice) < 0 || choice == 0) {
+        if (read_int("Choose: ", 0, 6, &choice) < 0 || choice == 0) {
             return;
+        }
+
+        if (choice == 5) {
+            duel_host(me, DUEL_PORT, DUEL_TURN_SECONDS);
+            wait_for_enter();
+            continue;
+        }
+
+        if (choice == 6) {
+            char host[64];
+            printf("IP of the host VM (press Enter for 192.168.56.101): ");
+            fflush(stdout);
+            if (read_line(host, sizeof host) < 0) {
+                return;
+            }
+            duel_join(me, host[0] != '\0' ? host : "192.168.56.101", DUEL_PORT);
+            wait_for_enter();
+            continue;
         }
 
         if (choice == 4) {
@@ -524,8 +545,31 @@ static void show_about(void)
     wait_for_enter();
 }
 
-int main(void)
+/* Sprint 3 shortcuts, used by tests/duel_test.sh and handy for a quick demo:
+ *   sentinel --duel-host [name]
+ *   sentinel --duel-join <host ip> [name]
+ * SENTINEL_DUEL_PORT and SENTINEL_DUEL_SECONDS change the port and the time per turn. */
+static int run_duel_from_args(int argc, char **argv)
 {
+    const char *port_text = getenv("SENTINEL_DUEL_PORT");
+    const char *secs_text = getenv("SENTINEL_DUEL_SECONDS");
+    int port = port_text ? atoi(port_text) : DUEL_PORT;
+    int seconds = secs_text ? atoi(secs_text) : DUEL_TURN_SECONDS;
+    if (strcmp(argv[1], "--duel-host") == 0) {
+        return duel_host(argc > 2 ? argv[2] : "defender", port, seconds) == 0 ? 0 : 1;
+    }
+    if (argc > 2) {
+        return duel_join(argc > 3 ? argv[3] : "attacker", argv[2], port) == 0 ? 0 : 1;
+    }
+    fprintf(stderr, "usage: sentinel --duel-join <host ip> [name]\n");
+    return 1;
+}
+
+int main(int argc, char **argv)
+{
+    /* No hidden input buffer: the network duel uses poll() on stdin, and poll() cannot see
+     * lines that stdio has already read ahead. Reading a few bytes at a time costs nothing here. */
+    setvbuf(stdin, NULL, _IONBF, 0);
     build_paths();
     signal(SIGTSTP, SIG_IGN); /* no Ctrl+Z escape to a shell in kiosk mode */
 
@@ -540,6 +584,13 @@ int main(void)
     }
     detector_init(&g_live);
     log_event(LOG_INFO, NULL, "Sentinel started (%zu accounts)", g_db.count);
+
+    if (argc > 1 && (strcmp(argv[1], "--duel-host") == 0 || strcmp(argv[1], "--duel-join") == 0)) {
+        int status = run_duel_from_args(argc, argv);
+        userdb_free(&g_db);
+        logger_close();
+        return status;
+    }
 
     while (!input_closed()) {
         ui_clear();

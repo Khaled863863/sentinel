@@ -273,7 +273,10 @@ static DefResult resolve(DefendGame *g, const char *ip, DefAttack k)
     }
 }
 
-int defend_bot_turn(DefendGame *g, DefEvent out[2])
+/* Plays one attack (from the bot or from a human attacker) and, sometimes, one
+ * normal user action. learn = 1 lets the bot learn from the result. Returns the
+ * number of events written to out. */
+static int run_attack(DefendGame *g, int ip, DefAttack k, DefEvent out[2], int learn)
 {
     static const char *const INJECTIONS[] = {
         "id=1' OR '1'='1", "q=1 UNION SELECT pass", "name=<script>", "file=../../etc/passwd",
@@ -282,18 +285,11 @@ int defend_bot_turn(DefendGame *g, DefEvent out[2])
     static const char *const NORMAL_DETAILS[] = { "alice: GET /home", "bob: login", "carol: GET /reports" };
     int n = 0;
 
-    if (g->over) {
-        return 0;
-    }
-
-    /* --- the bot --- */
     DefBot *b = &g->bot;
     DefEvent *e = &out[n++];
     memset(e, 0, sizeof *e);
     e->turn = g->turn;
 
-    int ip = choose_ip(b);
-    DefAttack k = ip < 0 ? DA_WAIT : choose_attack(b);
     if (ip >= 0) {
         b->ip_now = ip;
     }
@@ -301,7 +297,7 @@ int defend_bot_turn(DefendGame *g, DefEvent out[2])
     snprintf(e->ip, DEF_IP_LEN, "%s", ip >= 0 ? b->ips[ip] : "-");
 
     if (k == DA_WAIT) {
-        /* The defenses scared the bot off for a turn: that counts for the defender. */
+        /* The attacker lay low for a turn: that counts for the defender. */
         e->result = R_WAITED;
         g->defender_points++;
         snprintf(e->detail, sizeof e->detail, "nothing (lying low)");
@@ -340,7 +336,9 @@ int defend_bot_turn(DefendGame *g, DefEvent out[2])
         if (k == DA_GUESS && e->result != R_STOPPED_IP && e->result != R_STOPPED_RANGE) {
             b->next_guess++; /* this password has been tested: never try it again */
         }
-        bot_learn(b, k, e->result);
+        if (learn) {
+            bot_learn(b, k, e->result);
+        }
     }
     add_log(g, e);
 
@@ -364,6 +362,24 @@ int defend_bot_turn(DefendGame *g, DefEvent out[2])
         add_log(g, ne);
     }
     return n;
+}
+
+int defend_bot_turn(DefendGame *g, DefEvent out[2])
+{
+    if (g->over) {
+        return 0;
+    }
+    int ip = choose_ip(&g->bot);
+    DefAttack k = ip < 0 ? DA_WAIT : choose_attack(&g->bot);
+    return run_attack(g, ip, k, out, 1);
+}
+
+int defend_human_attack(DefendGame *g, int ip_choice, DefAttack k, DefEvent out[2])
+{
+    if (g->over || ip_choice < 1 || ip_choice > DEF_IPS || (int)k < 0 || k > DA_WAIT) {
+        return -1; /* not a valid move */
+    }
+    return run_attack(g, ip_choice - 1, k, out, 0);
 }
 
 int defend_apply(DefendGame *g, DefMove move, int ip_choice, char *msg, size_t msg_size)
@@ -487,11 +503,22 @@ int defend_winner(const DefendGame *g)
     return g->defender_points >= g->attacker_points ? 1 : 0;
 }
 
+void defend_print_moves(void)
+{
+    printf("1. Block an IP           (%d slots, %d turns)\n", DEF_MAX_IP_BLOCKS, DEF_IP_BLOCK_TURNS);
+    printf("2. Block an IP range     (one at a time, %d turns)\n", DEF_RANGE_BLOCK_TURNS);
+    printf("3. Lock the admin account (%d turns)\n", DEF_LOCK_TURNS);
+    printf("4. Injection filter       (%d turns)\n", DEF_FILTER_TURNS);
+    printf("5. Rate limit             (%d turns)\n", DEF_RATE_TURNS);
+    printf("6. Watch (do nothing)\n");
+    printf("0. Give up\n");
+}
+
 /* ------------------------------------------------------------------
  * The interactive game
  * ---------------------------------------------------------------- */
 
-static const char *result_text(DefResult r)
+const char *defend_result_text(DefResult r)
 {
     switch (r) {
     case R_THROUGH:         return "GOT THROUGH";
@@ -507,7 +534,7 @@ static const char *result_text(DefResult r)
     return "?";
 }
 
-static const char *result_color(DefResult r)
+const char *defend_result_color(DefResult r)
 {
     switch (r) {
     case R_THROUGH:
@@ -528,17 +555,23 @@ static void draw_status(const char *name, int left, int cool)
     }
 }
 
-static void draw_board(const DefendGame *g, const char *message)
+void defend_draw_board(const DefendGame *g, const char *message)
 {
     ui_clear();
     /* After the last turn the counter is already one past the end, so show at most DEF_TURNS. */
     int shown_turn = g->turn > DEF_TURNS ? DEF_TURNS : g->turn;
-    printf(CLR_BOLD "DEFEND SENTINEL" CLR_RESET "   %s bot   turn %d / %d\n",
-           g->bot.smart ? "Hard" : "Easy", shown_turn, DEF_TURNS);
+    if (g->opponent[0] != '\0') {
+        printf(CLR_BOLD "NETWORK DUEL" CLR_RESET "   you defend against %s   turn %d / %d\n",
+               g->opponent, shown_turn, DEF_TURNS);
+    } else {
+        printf(CLR_BOLD "DEFEND SENTINEL" CLR_RESET "   %s bot   turn %d / %d\n",
+               g->bot.smart ? "Hard" : "Easy", shown_turn, DEF_TURNS);
+    }
     ui_separator();
-    printf(CLR_BOLD "You: " CLR_GREEN "%-3d" CLR_RESET CLR_BOLD "   Attacker bot: " CLR_RED "%-3d" CLR_RESET
+    printf(CLR_BOLD "You: " CLR_GREEN "%-3d" CLR_RESET CLR_BOLD "   %s: " CLR_RED "%-3d" CLR_RESET
            "   Admin password: %d/%d guesses got through\n",
-           g->defender_points, g->attacker_points, g->bot.guesses, DEF_CRACK_GUESSES);
+           g->defender_points, g->opponent[0] != '\0' ? g->opponent : "Attacker bot", g->attacker_points,
+           g->bot.guesses, DEF_CRACK_GUESSES);
 
     printf("Blocked IPs: ");
     int any = 0;
@@ -562,8 +595,8 @@ static void draw_board(const DefendGame *g, const char *message)
     int start = g->log_count > DEF_LOG ? g->log_count - DEF_LOG : 0;
     for (int i = start; i < g->log_count; i++) {
         const DefEvent *e = &g->log[i % DEF_LOG];
-        printf("%s[%2d] %-14s %-15s %-28.28s %s" CLR_RESET "\n", result_color(e->result), e->turn, e->ip,
-               defend_attack_name(e->kind), e->detail, result_text(e->result));
+        printf("%s[%2d] %-14s %-15s %-28.28s %s" CLR_RESET "\n", defend_result_color(e->result), e->turn, e->ip,
+               defend_attack_name(e->kind), e->detail, defend_result_text(e->result));
     }
     ui_separator();
 
@@ -609,14 +642,8 @@ void defend_play(void)
         }
 
         for (;;) {
-            draw_board(g, message);
-            printf("1. Block an IP           (%d slots, %d turns)\n", DEF_MAX_IP_BLOCKS, DEF_IP_BLOCK_TURNS);
-            printf("2. Block an IP range     (one at a time, %d turns)\n", DEF_RANGE_BLOCK_TURNS);
-            printf("3. Lock the admin account (%d turns)\n", DEF_LOCK_TURNS);
-            printf("4. Injection filter       (%d turns)\n", DEF_FILTER_TURNS);
-            printf("5. Rate limit             (%d turns)\n", DEF_RATE_TURNS);
-            printf("6. Watch (do nothing)\n");
-            printf("0. Give up\n");
+            defend_draw_board(g, message);
+            defend_print_moves();
 
             int move, ip_choice = 0;
             if (read_int("Your move: ", 0, 6, &move) < 0) {
@@ -640,7 +667,7 @@ void defend_play(void)
         }
     }
 
-    draw_board(g, "");
+    defend_draw_board(g, "");
     printf(CLR_BOLD "GAME OVER" CLR_RESET "\n");
     printf("Your score: %d   Attacker bot: %d   Real users blocked by mistake: %d\n",
            g->defender_points, g->attacker_points, g->false_blocks);
