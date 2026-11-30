@@ -18,6 +18,7 @@
 #include "ids.h"
 #include "input.h"
 #include "logger.h"
+#include "defend.h"
 #include "simulation.h"
 #include "ui.h"
 
@@ -325,11 +326,18 @@ static void simulation_menu(const char *me)
         printf("1. Watch the bot attack (live)\n");
         printf("2. Run quickly and show the results\n");
         printf("3. You are the attacker\n");
+        printf("4. Defend Sentinel: you against the attacker bot\n");
         printf("0. Back\n");
 
         int choice;
-        if (read_int("Choose: ", 0, 3, &choice) < 0 || choice == 0) {
+        if (read_int("Choose: ", 0, 4, &choice) < 0 || choice == 0) {
             return;
+        }
+
+        if (choice == 4) {
+            defend_play();
+            wait_for_enter();
+            continue;
         }
 
         if (choice == 3) {

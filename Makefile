@@ -18,7 +18,7 @@ BUILD := build
 
 CORE_OBJ := $(BUILD)/input.o $(BUILD)/hash.o $(BUILD)/auth.o $(BUILD)/access.o \
             $(BUILD)/logger.o $(BUILD)/ui.o $(BUILD)/ids.o $(BUILD)/attacker.o \
-            $(BUILD)/simulation.o
+            $(BUILD)/simulation.o $(BUILD)/defend.o
 
 PROGRAMS := sentinel sentinel-server sentinel-client
 
