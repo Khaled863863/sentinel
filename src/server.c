@@ -33,8 +33,19 @@
 
 typedef struct {
     int fd;
+    int slot; /* index in g_slots */
     char ip[INET_ADDRSTRLEN];
 } Client;
+
+/* One slot per client thread. Threads are joinable: when a thread finishes,
+ * the main thread joins it (pthread_join) before starting new ones, so every
+ * thread is cleaned up properly and tools like Helgrind can see that it ended. */
+typedef struct {
+    int used;     /* the slot holds a thread that has not been joined yet */
+    int finished; /* the thread is done and can be joined */
+    int fd;       /* its socket, or -1 once the thread has closed it */
+    pthread_t thread;
+} Slot;
 
 /* Shared data and the locks that protect it. */
 static UserDB g_db;
@@ -43,9 +54,8 @@ static pthread_mutex_t g_db_lock = PTHREAD_MUTEX_INITIALIZER;
 static Detector g_detector;
 static pthread_mutex_t g_detector_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static int g_client_fds[MAX_CLIENTS];
-static int g_client_count = 0;
-static pthread_mutex_t g_clients_lock = PTHREAD_MUTEX_INITIALIZER;
+static Slot g_slots[MAX_CLIENTS];
+static pthread_mutex_t g_slots_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static char g_db_path[512];
 static volatile sig_atomic_t g_stop = 0;
@@ -58,36 +68,59 @@ static void on_signal(int sig)
 
 /* ------------------------------------------------------------------ */
 
-static int add_client_fd(int fd)
+/* Finds a free slot for a new client. Returns its index, or -1 if the server is full. */
+static int reserve_slot(int fd)
 {
-    int ok = 0;
-    pthread_mutex_lock(&g_clients_lock);
-    if (g_client_count < MAX_CLIENTS) {
-        g_client_fds[g_client_count++] = fd;
-        ok = 1;
-    }
-    pthread_mutex_unlock(&g_clients_lock);
-    return ok;
-}
-
-static void remove_client_fd(int fd)
-{
-    pthread_mutex_lock(&g_clients_lock);
-    for (int i = 0; i < g_client_count; i++) {
-        if (g_client_fds[i] == fd) {
-            g_client_fds[i] = g_client_fds[--g_client_count];
+    int slot = -1;
+    pthread_mutex_lock(&g_slots_lock);
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        if (!g_slots[i].used) {
+            g_slots[i].used = 1;
+            g_slots[i].finished = 0;
+            g_slots[i].fd = fd;
+            slot = i;
             break;
         }
     }
-    pthread_mutex_unlock(&g_clients_lock);
+    pthread_mutex_unlock(&g_slots_lock);
+    return slot;
 }
 
-static int client_count(void)
+static void release_slot(int slot)
 {
-    pthread_mutex_lock(&g_clients_lock);
-    int n = g_client_count;
-    pthread_mutex_unlock(&g_clients_lock);
-    return n;
+    pthread_mutex_lock(&g_slots_lock);
+    g_slots[slot].used = 0;
+    pthread_mutex_unlock(&g_slots_lock);
+}
+
+/* Called by a client thread just before it ends. */
+static void mark_finished(int slot)
+{
+    pthread_mutex_lock(&g_slots_lock);
+    g_slots[slot].finished = 1;
+    g_slots[slot].fd = -1;
+    pthread_mutex_unlock(&g_slots_lock);
+}
+
+/* Joins threads. all = 0: only the ones that are finished. all = 1: every thread. */
+static void join_threads(int all)
+{
+    pthread_t to_join[MAX_CLIENTS];
+    int n = 0;
+
+    pthread_mutex_lock(&g_slots_lock);
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        if (g_slots[i].used && (all || g_slots[i].finished)) {
+            to_join[n++] = g_slots[i].thread;
+            g_slots[i].used = 0;
+        }
+    }
+    pthread_mutex_unlock(&g_slots_lock);
+
+    /* Join outside the lock: a thread may still need the lock to finish. */
+    for (int i = 0; i < n; i++) {
+        pthread_join(to_join[i], NULL);
+    }
 }
 
 /* Sends one event to the shared detector (under its lock) and logs alerts. */
@@ -331,7 +364,7 @@ static void *client_thread(void *arg)
     }
 
     log_event(LOG_INFO, logged_in ? user : NULL, "client %s disconnected", c.ip);
-    remove_client_fd(c.fd);
+    mark_finished(c.slot);
     close(c.fd);
     return NULL;
 }
@@ -416,14 +449,20 @@ int main(int argc, char *argv[])
             continue;
         }
 
-        Client *c = malloc(sizeof *c);
-        if (c == NULL || !add_client_fd(fd)) {
-            free(c);
+        join_threads(0); /* clean up clients that already left */
+
+        int slot = reserve_slot(fd);
+        Client *c = slot >= 0 ? malloc(sizeof *c) : NULL;
+        if (c == NULL) {
+            if (slot >= 0) {
+                release_slot(slot);
+            }
             send_frame(fd, "Server is full, try again later.", net_key());
             close(fd);
             continue;
         }
         c->fd = fd;
+        c->slot = slot;
         inet_ntop(AF_INET, &peer.sin_addr, c->ip, sizeof c->ip);
 
         /* Block Ctrl+C while creating the thread, so the new thread starts with it blocked. */
@@ -433,17 +472,16 @@ int main(int argc, char *argv[])
         sigaddset(&block, SIGTERM);
         pthread_sigmask(SIG_BLOCK, &block, &old);
 
-        pthread_t thread;
-        pthread_attr_t attr;
-        pthread_attr_init(&attr);
-        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-        int rc = pthread_create(&thread, &attr, client_thread, c);
-        pthread_attr_destroy(&attr);
+        /* The thread id is written into the slot while holding the lock, so
+         * join_threads always sees it (the slot is not "finished" before that). */
+        pthread_mutex_lock(&g_slots_lock);
+        int rc = pthread_create(&g_slots[slot].thread, NULL, client_thread, c);
+        pthread_mutex_unlock(&g_slots_lock);
         pthread_sigmask(SIG_SETMASK, &old, NULL);
 
         if (rc != 0) {
             fprintf(stderr, "pthread_create failed\n");
-            remove_client_fd(fd);
+            release_slot(slot);
             close(fd);
             free(c);
         }
@@ -452,16 +490,14 @@ int main(int argc, char *argv[])
     /* Shutting down: wake up every client thread and wait for them to finish. */
     printf("\nStopping the server...\n");
     close(listen_fd);
-    pthread_mutex_lock(&g_clients_lock);
-    for (int i = 0; i < g_client_count; i++) {
-        shutdown(g_client_fds[i], SHUT_RDWR);
+    pthread_mutex_lock(&g_slots_lock);
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        if (g_slots[i].used && g_slots[i].fd >= 0) {
+            shutdown(g_slots[i].fd, SHUT_RDWR); /* makes the thread's read() return */
+        }
     }
-    pthread_mutex_unlock(&g_clients_lock);
-
-    for (int waited = 0; client_count() > 0 && waited < 50; waited++) {
-        struct timespec ts = { 0, 100000000L }; /* 0.1 s */
-        nanosleep(&ts, NULL);
-    }
+    pthread_mutex_unlock(&g_slots_lock);
+    join_threads(1); /* wait for every client thread to end */
 
     pthread_mutex_lock(&g_db_lock);
     save_db_locked();
