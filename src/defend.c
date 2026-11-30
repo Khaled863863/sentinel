@@ -531,8 +531,10 @@ static void draw_status(const char *name, int left, int cool)
 static void draw_board(const DefendGame *g, const char *message)
 {
     ui_clear();
+    /* After the last turn the counter is already one past the end, so show at most DEF_TURNS. */
+    int shown_turn = g->turn > DEF_TURNS ? DEF_TURNS : g->turn;
     printf(CLR_BOLD "DEFEND SENTINEL" CLR_RESET "   %s bot   turn %d / %d\n",
-           g->bot.smart ? "Hard" : "Easy", g->turn, DEF_TURNS);
+           g->bot.smart ? "Hard" : "Easy", shown_turn, DEF_TURNS);
     ui_separator();
     printf(CLR_BOLD "You: " CLR_GREEN "%-3d" CLR_RESET CLR_BOLD "   Attacker bot: " CLR_RED "%-3d" CLR_RESET
            "   Admin password: %d/%d guesses got through\n",
